@@ -56,6 +56,11 @@ never='^(ld-linux.*|libc|libm|libdl|libpthread|librt|libutil|libresolv|libstdc\+
 # ---------------------------------------------------------------- copy payload
 log "copy megasync"
 install -m755 /usr/bin/megasync "$stage/bin/megasync.bin"
+# Helper executables megasync spawns from its own directory
+# (mega-desktop-app-gfxworker for thumbnails, ...).
+dpkg -L megasync | grep '^/usr/bin/' | grep -vx /usr/bin/megasync | while read -r f; do
+  [ -f "$f" ] && install -m755 "$f" "$stage/bin/" && echo "  bin: $(basename "$f")"
+done
 cp -a /opt/megasync/lib/. "$stage/lib/"
 mkdir -p "$stage/share"
 cp -a /usr/share/megasync "$stage/share/" 2>/dev/null || true
@@ -78,7 +83,10 @@ dpkg-query -W -f='${Package}\n' | grep -E '^(libqt6|qt6-|qml6-module-)' | while 
 done
 # Plugins we certainly don't need and that drag in big dependency trees.
 rm -rf "$stage/plugins/sqldrivers" "$stage/plugins/printsupport" \
-       "$stage/plugins/designer" "$stage/plugins/qmltooling"
+       "$stage/plugins/designer" "$stage/plugins/qmltooling" \
+       "$stage/plugins/egldeviceintegrations" "$stage/plugins/generic"
+# Desktop sessions are Wayland or X11; offscreen stays for the smoke test.
+rm -f "$stage"/plugins/platforms/libq{eglfs,linuxfb,vnc,vkkhrdisplay,minimalegl}.so
 
 install -m644 /usr/share/doc/megasync/copyright "$stage/licenses/megasync.copyright" 2>/dev/null || true
 
@@ -95,9 +103,14 @@ changed=1
 while [ "$changed" = 1 ]; do
   changed=0
   while IFS= read -r elf; do
+    # Only direct NEEDED entries: a library the runtime provides brings its
+    # own dependencies, so following ldd's transitive list would bundle those
+    # (e.g. libproxy's backend and its curl/ldap/krb5 tree).
+    needed="$(readelf -d "$elf" 2>/dev/null | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p')"
     while read -r so _ path _; do
       [ -n "$path" ] && [ "$path" != "not" ] || continue
       [ -e "$stage/lib/$so" ] && continue
+      grep -qxF "$so" <<<"$needed" || continue
       want "$so" || continue
       # Copy the real file plus the soname link.
       real="$(readlink -f "$path")"
@@ -106,7 +119,7 @@ while [ "$changed" = 1 ]; do
       echo "  + $so"
       changed=1
     done < <(ldd "$elf" 2>/dev/null | awk '/=>/ {print $1, $2, $3}')
-  done < <(find "$stage" -type f \( -name '*.so*' -o -name 'megasync.bin' \) -exec sh -c 'file -b "$1" | grep -q ELF && echo "$1"' _ {} \;)
+  done < <(find "$stage" -type f \( -name '*.so*' -o -path '*/bin/*' \) -exec sh -c 'file -b "$1" | grep -q ELF && echo "$1"' _ {} \;)
 done
 
 # ---------------------------------------------------------------- launcher
@@ -146,7 +159,7 @@ set -u
 root="$1"
 export LD_LIBRARY_PATH="$root/lib"
 fail=0
-for f in $(find "$root" -type f \( -name '*.so*' -o -name megasync.bin \)); do
+for f in $(find "$root" -type f \( -name '*.so*' -o -path '*/bin/*' \)); do
   miss="$(ldd "$f" 2>/dev/null | grep 'not found')" || true
   if [ -n "$miss" ]; then echo "MISSING in $f:"; echo "$miss"; fail=1; fi
 done
@@ -160,10 +173,12 @@ pid=$!
 sleep 20
 if kill -0 "$pid" 2>/dev/null; then
   echo "megasync alive after 20s"; kill "$pid"; rc=0
+  if grep -q 'Could not execute' /tmp/megasync.log; then echo "a helper executable is missing"; rc=1; fi
 else
   wait "$pid"; rc=$?; echo "megasync exited early, rc=$rc"; rc=1
 fi
-echo "--- megasync log (tail)"; tail -50 /tmp/megasync.log
+echo "--- megasync log ($(wc -l < /tmp/megasync.log) lines, repeats collapsed)"
+sort /tmp/megasync.log | uniq -c | sort -rn | head -60
 exit $rc
 EOF
 chmod 755 "$here/stage/smoke.sh"
