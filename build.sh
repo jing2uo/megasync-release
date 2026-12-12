@@ -87,6 +87,9 @@ done
 rm -rf "$stage/plugins/sqldrivers" "$stage/plugins/printsupport" \
        "$stage/plugins/designer" "$stage/plugins/qmltooling" \
        "$stage/plugins/egldeviceintegrations" "$stage/plugins/generic"
+# qt6-wayland also ships the compositor side (server plugins, QML module),
+# which pulls in libQt6WaylandCompositor*; a client app never needs it.
+rm -rf "$stage/plugins/wayland-graphics-integration-server" "$stage/qml/QtWayland/Compositor"
 # Desktop sessions are Wayland or X11; offscreen stays for the smoke test.
 rm -f "$stage"/plugins/platforms/libq{eglfs,linuxfb,vnc,vkkhrdisplay,minimalegl}.so
 
@@ -123,6 +126,12 @@ while [ "$changed" = 1 ]; do
     done < <(ldd "$elf" 2>/dev/null | awk '/=>/ {print $1, $2, $3}')
   done < <(find "$stage" -type f \( -name '*.so*' -o -path '*/bin/*' \) -exec sh -c 'file -b "$1" | grep -q ELF && echo "$1"' _ {} \;)
 done
+
+if ls "$stage"/lib/libQt6WaylandCompositor* >/dev/null 2>&1; then
+  echo "libQt6WaylandCompositor got bundled; something still depends on it:" >&2
+  grep -rl WaylandCompositor "$stage/plugins" "$stage/qml" >&2 || true
+  exit 1
+fi
 
 # ---------------------------------------------------------------- launcher
 cat > "$stage/bin/qt.conf" <<'EOF'
