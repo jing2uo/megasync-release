@@ -37,7 +37,9 @@ echo "deb [signed-by=/usr/share/keyrings/mega.gpg] $MEGA_REPO/ ./" > /etc/apt/so
 apt-get update
 # If sid's Qt has moved past the version MEGA pinned, this fails: that is the
 # guard against shipping a bundle that crashes on start.
-apt-get install -y --no-install-recommends megasync
+# qt6-wayland: megasync's Depends leave it out, so without it the bundle has
+# no Wayland platform plugin and only runs through XWayland.
+apt-get install -y --no-install-recommends megasync qt6-wayland
 version="$(dpkg-query -W -f='${Version}' megasync)"
 qtver="$(dpkg-query -W -f='${Version}' libqt6core6t64 2>/dev/null || dpkg-query -W -f='${Version}' libqt6core6)"
 echo "megasync $version, Qt $qtver"
