@@ -1,0 +1,75 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Publish a GitHub release (replaces assets of an existing tag)
+        type: boolean
+        default: false
+  schedule:
+    - cron: "0 6 * * *"   # daily: pick up a new MEGAsync release
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    name: build (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    container:
+      image: ghcr.io/flatpark/ci:build
+      # bwrap for flatpak run (smoke test)
+      options: --privileged
+    outputs:
+      version: ${{ steps.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build bundle
+        id: build
+        run: ./build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: megasync-${{ matrix.arch }}
+          path: out/*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    if: github.event_name == 'schedule' || inputs.release
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish
+        run: |
+          tag="v$VERSION"
+          if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+              echo "$tag already released"; exit 0
+            fi
+            gh release upload "$tag" dist/* --clobber -R "$GITHUB_REPOSITORY"
+          else
+            gh release create "$tag" dist/* -R "$GITHUB_REPOSITORY" \
+              --title "MEGAsync $VERSION" \
+              --notes "Unofficial build: MEGA's Debian_testing megasync $VERSION bundled with the Debian sid Qt it pins, for org.freedesktop.Platform//26.08. See BUILDINFO inside the tarball."
+          fi
